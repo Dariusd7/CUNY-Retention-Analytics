@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "SemanticModel",
+    "displayName": "cuny_retention"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "ad8a8503-7578-4260-b8fc-23b0d8d193aa"
+  }
+}

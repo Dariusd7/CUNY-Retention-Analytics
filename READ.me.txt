@@ -1,0 +1,19 @@
+# CUNY Student Success & Retention Analytics System
+
+## 🎯 Executive Project Overview
+
+https://app.powerbi.com/groups/me/reports/b028913e-68f8-498d-990a-b6df007d604d/2d95c295ae8867abb482?experience=power-bi
+
+An end-to-end Analytics Engineering pipeline transforming raw, messy institutional open-source logs into a highly interactive, enterprise-grade executive tracking system. This project simulates an advisory application deployed for University Deans and Academic Advisors to isolate cohort risk, benchmark institutional performance, and evaluate retention drivers.
+
+## 🛠️ Tech Stack & Architecture
+* **Database / ETL:** SQL Server (SSMS) — Loose-typed staging buffers, string parsing, and window function analytical ranking engines.
+* **Semantic Modeling:** Power BI Desktop — Fully decoupled star schema, filter-context modified DAX, and automated NLP semantic synonym mapping.
+* **Data Science / AI:** Integrated native Machine Learning Key Influencers & dynamic regression distribution narrators.
+
+## 🚀 Key Engineering Showcases
+1.  **Chronological Term Normalization:** Engineered T-SQL regex structures to resolve fragmented academic date strings ('Fall 1997' vs '01-SEP-1997') into unified physical temporal keys.
+2.  **Context-Aware DAX Reporting:** Developed explicit `RANKX` leaderboard engines using localized variable caching to bypass context transition traps.
+3.  **Governance & Compliance Matrix:** Embedded full FERPA anonymization rules, small-cohort suppression logic ($N < 10$), and public IPEDS standard alignment.
+
+

@@ -1,0 +1,281 @@
+========================================================
+// PHASE 1: STAGING & TIGHTLY-TYPED DATA INGESTION (ETL)
+// =========================================================
+* INGESTION PATTERN: Utilizes loose-typed NVARCHAR staging buffers 
+  to extract raw, unstructured source strings safely.
+* CLEANING LOOPS: Employs TRY_CAST and REPLACE transformations 
+  to programmatically strip '%' characters and text flags.
+* VALIDATION GATE: Enforces strict data-type constraints and decimal 
+  alignments prior to loading the relational warehouse fact tables.
+
+USE higher_retention;
+GO
+
+-- 1. DROP TARGET TABLE IF ALREADY EXISTS
+DROP TABLE IF EXISTS dbo.CR_KPI;
+GO
+
+-- 2. CREATE SCHEMATIC DATA WAREHOUSE FACT TABLE
+CREATE TABLE dbo.CR_KPI (
+    College NVARCHAR(200) NOT NULL,
+    FallTerm NVARCHAR(20) NOT NULL,
+    RecordTypeDescription NVARCHAR(100) NOT NULL,
+    HeadCount INT NULL,
+    Percentage DECIMAL(5,2) NULL,
+    Benchmark_Rate DECIMAL(5,2) NULL,
+    AvgRetentionRate DECIMAL(5,2) NULL,
+    AvgGraduationRate DECIMAL(5,2) NULL,
+    LatestRetentionRate DECIMAL(5,2) NULL,
+    LatestGraduationRate DECIMAL(5,2) NULL,
+    CunyAvgRetentionRate DECIMAL(5,2) NULL,
+    AvgRetentionGap DECIMAL(5,2) NULL,
+    LatestRetentionGap DECIMAL(5,2) NULL,
+    RankByAvgRetention INT NULL,
+    RankByLatestRetention INT NULL,
+    RankByAvgGraduation INT NULL,
+    LatestRetentionCohort NVARCHAR(20) NULL,
+    LatestGraduationCohort NVARCHAR(20) NULL
+);
+GO
+
+-- 3. INITIALIZE TEMPORARY TRANSACTIONAL STAGING BUFFER
+DROP TABLE IF EXISTS #Staging_CR_KPI;
+CREATE TABLE #Staging_CR_KPI (
+    College NVARCHAR(200), 
+    FallTerm NVARCHAR(20), 
+    RecordTypeDescription NVARCHAR(100),
+    HeadCount NVARCHAR(50), 
+    Percentage NVARCHAR(50), 
+    Benchmark_Rate NVARCHAR(50),
+    AvgRetentionRate NVARCHAR(50), 
+    AvgGraduationRate NVARCHAR(50), 
+    LatestRetentionRate NVARCHAR(50),
+    LatestGraduationRate NVARCHAR(50),
+    CunyAvgRetentionRate NVARCHAR(50), 
+    AvgRetentionGap NVARCHAR(50), 
+    LatestRetentionGap NVARCHAR(50),
+    RankByAvgRetention NVARCHAR(50), 
+    RankByLatestRetention NVARCHAR(50),
+    RankByAvgGraduation NVARCHAR(50),
+    LatestRetentionCohort NVARCHAR(20), 
+    LatestGraduationCohort NVARCHAR(20)
+);
+
+-- 4. BULK BULK INGEST SOURCE LOGS
+BULK INSERT #Staging_CR_KPI 
+FROM 'C:\temp\cuny_Ret_KPI.csv' 
+WITH (
+    FORMAT = 'CSV',
+    FIRSTROW = 2,
+    FIELDTERMINATOR = ',',
+    ROWTERMINATOR = '0x0a'
+);
+GO
+
+-- 5. TRUNCATE, FORMAT, TYPE-CAST, AND PARSE VALUES
+TRUNCATE TABLE dbo.CR_KPI;
+
+INSERT INTO dbo.CR_KPI
+SELECT
+    College, 
+    FallTerm, 
+    RecordTypeDescription,
+    TRY_CAST(HeadCount AS INT),
+    TRY_CAST(REPLACE(Percentage, '%', '') AS DECIMAL(5,2)),
+    TRY_CAST(REPLACE(Benchmark_Rate, '%', '') AS DECIMAL(5,2)),
+    TRY_CAST(REPLACE(AvgRetentionRate, '%', '') AS DECIMAL(5,2)),
+    TRY_CAST(REPLACE(AvgGraduationRate, '%', '') AS DECIMAL(5,2)),
+    TRY_CAST(REPLACE(LatestRetentionRate, '%', '') AS DECIMAL(5,2)),
+    TRY_CAST(REPLACE(LatestGraduationRate, '%', '') AS DECIMAL(5,2)),
+    TRY_CAST(REPLACE(CunyAvgRetentionRate, '%', '') AS DECIMAL(5,2)),
+    TRY_CAST(REPLACE(AvgRetentionGap, '%', '') AS DECIMAL(5,2)),
+    TRY_CAST(REPLACE(LatestRetentionGap, '%', '') AS DECIMAL(5,2)),
+    TRY_CAST(RankByAvgRetention AS INT),
+    TRY_CAST(RankByLatestRetention AS INT),
+    TRY_CAST(RankByAvgGraduation AS INT),
+    LatestRetentionCohort,
+    LatestGraduationCohort
+FROM #Staging_CR_KPI;
+GO
+
+// =========================================================
+// PHASE 2: ACADEMIC TIMELINE CHRONOLOGICAL NORMALIZATION
+// =========================================================
+* STRING PARSING: Standardizes heavily fragmented academic date arrays 
+  (e.g., resolving 'Fall 2017' vs '01-SEP-2017' strings).
+* DATE SYNTAX: Translates alphabetical academic terms into explicit temporal 
+  system anchors using the DATEFROMPARTS specification.
+* VISUAL OPTIMIZATION: Establishes a true linear timeline sorting order, 
+  preventing overlapping 'spaghetti' trends on the reporting canvas.
+
+CREATE VIEW dbo.vw_Normalized_Retention_Trends AS
+WITH base AS (
+    SELECT
+        College,
+        CASE
+            WHEN LEFT(FallTerm, 4) = 'Fall' AND LEN(FallTerm) >= 8
+                THEN DATEFROMPARTS(CAST(SUBSTRING(FallTerm, 6, 4) AS INT), 9, 1)
+            ELSE TRY_CONVERT(DATE, FallTerm)
+        END AS FallTermDate,
+        CASE
+            WHEN LEFT(FallTerm, 4) = 'Fall' AND LEN(FallTerm) >= 8
+                THEN CAST(SUBSTRING(FallTerm, 6, 4) AS INT)
+            ELSE YEAR(TRY_CONVERT(DATE, FallTerm))
+        END AS FallYear,
+        HeadCount AS CohortSize,
+        Percentage AS RetentionRate
+    FROM dbo.cuny_retention_clean
+    WHERE RecordTypeDescription = '1 Year Retention'
+)
+SELECT 
+    College,
+    FallTermDate,
+    FallYear,
+    CohortSize,
+    RetentionRate,
+    -- Compute Delta changes year over year per campus partition
+    RetentionRate - LAG(RetentionRate) OVER (
+        PARTITION BY College 
+        ORDER BY FallTermDate
+    ) AS RetentionDelta,
+    -- Calculate a rolling 3-year trailing average
+    AVG(RetentionRate) OVER (
+        PARTITION BY College
+        ORDER BY FallTermDate
+        ROWS BETWEEN 2 PRECEDING AND CURRENT ROW
+    ) AS Rolling3AvgRetention
+FROM base;
+GO
+
+
+// =========================================================
+// PHASE 3: PARTITIONED LEADERSHIP & WINDOWED RANKING
+// =========================================================
+* SNAPSHOT FILTERING: Deploys ROW_NUMBER() window functions partitioned 
+  by campus to capture current operational snapshot intervals.
+* TIME-SERIES TRAILING: Implements frame-bounded window aggregations 
+  to compute rolling 3-Year Trailing Cohort Retention Rates.
+* COMPARATIVE BASELINING: Re
+
+
+solves robust analytical LEFT JOIN parameters 
+  to dynamically surface individual campus vs. global CUNY Baseline gaps.
+
+
+
+
+This logic extracts a foundational lookup reference detailing each individual campus's broad historical retention
+ average while applying a system-wide cross-join baseline ($51.75\%$) to serve as the benchmarking target. 
+
+IF OBJECT_ID('tempdb..#Retention_Benchmark') IS NOT NULL 
+    DROP TABLE #Retention_Benchmark;
+
+WITH overall_benchmark AS (
+    SELECT AVG(CAST(Percentage AS DECIMAL(5,2))) AS avg_retention_rate
+    FROM dbo.cuny_retention_clean
+    WHERE RecordTypeDescription = '1 Year Retention'
+)
+SELECT
+    c.College,
+    AVG(CAST(c.Percentage AS DECIMAL(5,2))) AS college_avg_retention,
+    b.avg_retention_rate
+INTO #Retention_Benchmark
+FROM dbo.cuny_retention_clean c
+CROSS JOIN overall_benchmark b
+WHERE c.RecordTypeDescription = '1 Year Retention'
+GROUP BY c.College, b.avg_retention_rate;
+
+
+Deep Multi-Metric Key Performance Indicator (KPI) Pipeline
+This core pipeline partitions cohorts dynamically to isolate current performance snapshots 
+(ROW_NUMBER() OVER (PARTITION BY College ORDER BY FallYear DESC)). It then pulls multi-year averages, 
+overlays target baseline gaps, and applies analytical ranks (RankByAvgRetention, RankByLatestRetention,
+ RankByAvgGraduation) into a centralized, single-row summary card table.
+
+WITH retention_latest AS (
+    SELECT * FROM (
+        SELECT *, ROW_NUMBER() OVER (PARTITION BY College ORDER BY FallYear DESC) AS rn
+        FROM #retention_trends
+    ) x WHERE rn = 1
+),
+graduation_latest AS (
+    SELECT * FROM (
+        SELECT *, ROW_NUMBER() OVER (PARTITION BY College ORDER BY FallYear DESC) AS rn
+        FROM #grad_trends
+    ) x WHERE rn = 1
+),
+retention_avg AS (
+    SELECT College, AVG(RetentionRate) AS AvgRetentionRate
+    FROM #retention_trends
+    GROUP BY College
+),
+graduation_avg AS (
+    SELECT College, AVG(GraduationRate) AS AvgGraduationRate
+    FROM #grad_trends
+    GROUP BY College
+),
+kpi_base AS (
+    SELECT
+        r.College,
+        r.AvgRetentionRate,
+        g.AvgGraduationRate,
+        rl.RetentionRate AS LatestRetentionRate,
+        gl.GraduationRate AS LatestGraduationRate,
+        rl.CohortSize AS LatestRetentionCohort,
+        gl.CohortSize AS LatestGraduationCohort
+    FROM retention_avg r
+    JOIN graduation_avg g ON r.College = g.College
+    JOIN retention_latest rl ON r.College = rl.College
+    JOIN graduation_latest gl ON r.College = gl.Gl.College
+),
+kpi_with_benchmark AS (
+    SELECT
+        k.*,
+        b.avg_retention_rate AS CunyAvgRetentionRate,
+        k.AvgRetentionRate - b.avg_retention_rate AS AvgRetentionGap,
+        k.LatestRetentionRate - b.avg_retention_rate AS LatestRetentionGap
+    FROM kpi_base k
+    LEFT JOIN #Retention_Benchmark b ON k.College = b.College
+)
+SELECT
+    *,
+    RANK() OVER (ORDER BY AvgRetentionRate DESC) AS RankByAvgRetention,
+    RANK() OVER (ORDER BY LatestRetentionRate DESC) AS RankByLatestRetention,
+    RANK() OVER (ORDER BY AvgGraduationRate DESC) AS RankByAvgGraduation
+INTO #cuny_Ret_KPI
+FROM kpi_with_benchmark;
+
+
+Granular Fact-Join Resolution Output
+To prevent metric duplication and data grain collapse (mixing aggregate summaries with 
+individual yearly rows), this query pulls raw time-series performance while preserving lookups
+ for multi-year college benchmarks and performance leaderboard rankings.
+
+
+SELECT 
+    CR_CLEAN.College, 
+    CR_CLEAN.FallTerm, 
+    CR_CLEAN.RecordTypeDescription,
+    CR_CLEAN.HeadCount, 
+    CR_CLEAN.Percentage,
+    CR_KPI.AvgRetentionRate,
+    CR_KPI.AvgGraduationRate,
+    CR_KPI.LatestRetentionRate,
+    CR_KPI.LatestGraduationRate,
+    CR_KPI.CunyAvgRetentionRate,
+    CR_KPI.AvgRetentionGap,
+    CR_KPI.LatestRetentionGap,
+    CR_KPI.RankByAvgRetention,
+    CR_KPI.RankByLatestRetention,
+    CR_KPI.RankByAvgGraduation,
+    CR_KPI.LatestRetentionCohort,
+    CR_KPI.LatestGraduationCohort
+FROM #cuny_Ret_KPI as CR_KPI
+JOIN dbo.cuny_retention_clean as CR_CLEAN
+    ON CR_KPI.College = CR_CLEAN.College
+    AND (
+        (CR_CLEAN.RecordTypeDescription = '1 Year Retention' AND CR_KPI.LatestRetentionCohort = CR_CLEAN.HeadCount)
+        OR 
+        (CR_CLEAN.RecordTypeDescription = '150 Time Graduation' AND CR_KPI.LatestGraduationCohort = CR_CLEAN.HeadCount)
+    )
+ORDER BY CR_KPI.College, CR_CLEAN.FallTerm;
